@@ -1,0 +1,500 @@
+SQL Code
+
+-- Create the database if it doesn't exist
+-- Make sure to connect to a different database (e.g., 'postgres') first to run this command
+-- CREATE DATABASE PMS;
+
+-- Connect to the PMS database to run the rest of the script
+
+-- Table for employees
+CREATE TABLE employees (
+    employee_id SERIAL PRIMARY KEY,
+    employee_name VARCHAR(100) NOT NULL,
+    is_manager BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+-- Table for goals
+CREATE TABLE goals (
+    goal_id SERIAL PRIMARY KEY,
+    employee_id INT NOT NULL,
+    manager_id INT NOT NULL,
+    description TEXT NOT NULL,
+    due_date DATE NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'Draft',
+    FOREIGN KEY (employee_id) REFERENCES employees(employee_id),
+    FOREIGN KEY (manager_id) REFERENCES employees(employee_id)
+);
+
+-- Table for tasks
+CREATE TABLE tasks (
+    task_id SERIAL PRIMARY KEY,
+    goal_id INT NOT NULL,
+    description TEXT NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'In Progress',
+    FOREIGN KEY (goal_id) REFERENCES goals(goal_id) ON DELETE CASCADE
+);
+
+-- Table for feedback
+CREATE TABLE feedback (
+    feedback_id SERIAL PRIMARY KEY,
+    goal_id INT NOT NULL,
+    manager_id INT NOT NULL,
+    content TEXT NOT NULL,
+    feedback_date TIMESTAMP NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (goal_id) REFERENCES goals(goal_id) ON DELETE CASCADE,
+    FOREIGN KEY (manager_id) REFERENCES employees(employee_id)
+);
+
+-- Sample Data (for testing purposes)
+INSERT INTO employees (employee_name, is_manager) VALUES
+('Alice Johnson', TRUE),
+('Bob Williams', FALSE),
+('Charlie Brown', FALSE);
+
+INSERT INTO goals (employee_id, manager_id, description, due_date, status) VALUES
+(2, 1, 'Complete Q3 sales report', '2025-09-30', 'In Progress'),
+(3, 1, 'Develop new client proposal', '2025-10-15', 'Draft'),
+(2, 1, 'Attend sales training session', '2025-09-25', 'Completed');
+
+-- Automated Feedback Trigger
+-- A trigger function to insert automated feedback when a goal is completed.
+CREATE OR REPLACE FUNCTION generate_automated_feedback()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF OLD.status != 'Completed' AND NEW.status = 'Completed' THEN
+        INSERT INTO feedback (goal_id, manager_id, content)
+        VALUES (
+            NEW.goal_id,
+            NEW.manager_id,
+            'Automated Feedback: Congratulations! The goal "' || NEW.description || '" has been successfully completed.'
+        );
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Create the trigger
+CREATE TRIGGER goal_completion_trigger
+AFTER UPDATE ON goals
+FOR EACH ROW
+EXECUTE FUNCTION generate_automated_feedback();
+
+Backend Code
+
+import psycopg2
+
+class Backend:
+    def __init__(self, dbname, user, password, host, port):
+        self.conn = psycopg2.connect(
+            dbname=dbname,
+            user=user,
+            password=password,
+            host=host,
+            port=port
+        )
+        self.cursor = self.conn.cursor()
+
+    def __del__(self):
+        self.cursor.close()
+        self.conn.close()
+
+    # ------------------ CRUD Functions for Employees ------------------
+    def create_employee(self, name, is_manager):
+        try:
+            self.cursor.execute(
+                "INSERT INTO employees (employee_name, is_manager) VALUES (%s, %s) RETURNING employee_id;",
+                (name, is_manager)
+            )
+            self.conn.commit()
+            return self.cursor.fetchone()[0]
+        except Exception as e:
+            print(f"Error creating employee: {e}")
+            return None
+
+    def read_employees(self):
+        self.cursor.execute("SELECT employee_id, employee_name, is_manager FROM employees;")
+        return self.cursor.fetchall()
+
+    def read_employee_by_id(self, employee_id):
+        self.cursor.execute(
+            "SELECT employee_id, employee_name, is_manager FROM employees WHERE employee_id = %s;",
+            (employee_id,)
+        )
+        return self.cursor.fetchone()
+
+    # ------------------ CRUD Functions for Goals ------------------
+    def create_goal(self, employee_id, manager_id, description, due_date, status):
+        try:
+            self.cursor.execute(
+                "INSERT INTO goals (employee_id, manager_id, description, due_date, status) VALUES (%s, %s, %s, %s, %s) RETURNING goal_id;",
+                (employee_id, manager_id, description, due_date, status)
+            )
+            self.conn.commit()
+            return self.cursor.fetchone()[0]
+        except Exception as e:
+            print(f"Error creating goal: {e}")
+            return None
+
+    def read_goals(self, employee_id=None, manager_id=None):
+        query = "SELECT g.goal_id, g.description, g.due_date, g.status, e.employee_name FROM goals g JOIN employees e ON g.employee_id = e.employee_id"
+        params = []
+        if employee_id:
+            query += " WHERE g.employee_id = %s"
+            params.append(employee_id)
+        if manager_id:
+            query += " WHERE g.manager_id = %s" if not params else " AND g.manager_id = %s"
+            params.append(manager_id)
+        
+        self.cursor.execute(query, tuple(params))
+        return self.cursor.fetchall()
+
+    def update_goal_status(self, goal_id, new_status):
+        try:
+            self.cursor.execute(
+                "UPDATE goals SET status = %s WHERE goal_id = %s;",
+                (new_status, goal_id)
+            )
+            self.conn.commit()
+            return True
+        except Exception as e:
+            print(f"Error updating goal status: {e}")
+            return False
+
+    def delete_goal(self, goal_id):
+        try:
+            self.cursor.execute("DELETE FROM goals WHERE goal_id = %s;", (goal_id,))
+            self.conn.commit()
+            return True
+        except Exception as e:
+            print(f"Error deleting goal: {e}")
+            return False
+
+    # ------------------ CRUD Functions for Tasks ------------------
+    def create_task(self, goal_id, description):
+        try:
+            self.cursor.execute(
+                "INSERT INTO tasks (goal_id, description) VALUES (%s, %s) RETURNING task_id;",
+                (goal_id, description)
+            )
+            self.conn.commit()
+            return self.cursor.fetchone()[0]
+        except Exception as e:
+            print(f"Error creating task: {e}")
+            return None
+
+    def read_tasks_for_goal(self, goal_id):
+        self.cursor.execute(
+            "SELECT task_id, description, status FROM tasks WHERE goal_id = %s;",
+            (goal_id,)
+        )
+        return self.cursor.fetchall()
+
+    def update_task_status(self, task_id, new_status):
+        try:
+            self.cursor.execute(
+                "UPDATE tasks SET status = %s WHERE task_id = %s;",
+                (new_status, task_id)
+            )
+            self.conn.commit()
+            return True
+        except Exception as e:
+            print(f"Error updating task status: {e}")
+            return False
+
+    def delete_task(self, task_id):
+        try:
+            self.cursor.execute("DELETE FROM tasks WHERE task_id = %s;", (task_id,))
+            self.conn.commit()
+            return True
+        except Exception as e:
+            print(f"Error deleting task: {e}")
+            return False
+
+    # ------------------ CRUD Functions for Feedback ------------------
+    def create_feedback(self, goal_id, manager_id, content):
+        try:
+            self.cursor.execute(
+                "INSERT INTO feedback (goal_id, manager_id, content) VALUES (%s, %s, %s) RETURNING feedback_id;",
+                (goal_id, manager_id, content)
+            )
+            self.conn.commit()
+            return self.cursor.fetchone()[0]
+        except Exception as e:
+            print(f"Error creating feedback: {e}")
+            return None
+
+    def read_feedback_for_goal(self, goal_id):
+        self.cursor.execute(
+            "SELECT feedback_id, content, feedback_date FROM feedback WHERE goal_id = %s ORDER BY feedback_date DESC;",
+            (goal_id,)
+        )
+        return self.cursor.fetchall()
+
+    # ------------------ Business Insights Functions ------------------
+    def get_business_insights(self):
+        insights = {}
+        try:
+            self.cursor.execute("SELECT COUNT(*) FROM goals;")
+            insights['total_goals'] = self.cursor.fetchone()[0]
+
+            self.cursor.execute("SELECT AVG(EXTRACT(DAY FROM due_date - NOW())) FROM goals WHERE status != 'Completed';")
+            insights['avg_days_until_due'] = self.cursor.fetchone()[0]
+
+            self.cursor.execute("SELECT COUNT(*) FROM goals WHERE status = 'Completed';")
+            insights['completed_goals'] = self.cursor.fetchone()[0]
+
+            self.cursor.execute("SELECT COUNT(DISTINCT employee_id) FROM goals;")
+            insights['employees_with_goals'] = self.cursor.fetchone()[0]
+            
+            # Additional insight
+            self.cursor.execute("SELECT COUNT(*) FROM feedback;")
+            insights['total_feedback_count'] = self.cursor.fetchone()[0]
+
+        except Exception as e:
+            print(f"Error getting insights: {e}")
+            return None
+        return insights
+
+    def get_employee_performance_history(self, employee_id):
+        history = {}
+        try:
+            self.cursor.execute(
+                "SELECT goal_id, description, due_date, status FROM goals WHERE employee_id = %s ORDER BY due_date DESC;",
+                (employee_id,)
+            )
+            goals = self.cursor.fetchall()
+            history['goals'] = goals
+
+            feedback_list = []
+            for goal in goals:
+                goal_id = goal[0]
+                self.cursor.execute(
+                    "SELECT content, feedback_date FROM feedback WHERE goal_id = %s ORDER BY feedback_date DESC;",
+                    (goal_id,)
+                )
+                feedback_for_goal = self.cursor.fetchall()
+                feedback_list.append({
+                    'goal_id': goal_id,
+                    'goal_description': goal[1],
+                    'feedback': feedback_for_goal
+                })
+            history['feedback'] = feedback_list
+            
+        except Exception as e:
+            print(f"Error getting employee history: {e}")
+            return None
+        return history
+
+Frotnend Code
+
+import streamlit as st
+from backend_pms import Backend
+from datetime import date
+
+# Database connection details (update with your credentials)
+DB_NAME = "PMS"
+DB_USER = "your_username"
+DB_PASS = "your_password"
+DB_HOST = "localhost"
+DB_PORT = "5432"
+
+# Instantiate the backend class
+try:
+    db = Backend(DB_NAME, DB_USER, DB_PASS, DB_HOST, DB_PORT)
+except Exception as e:
+    st.error(f"Failed to connect to the database. Please check your credentials and ensure the database is running. Error: {e}")
+    st.stop()
+
+# --- Page Title and Login/User Selection ---
+st.title("Performance Management System (PMS) 📊")
+st.sidebar.header("User Access")
+employees = db.read_employees()
+employee_dict = {emp[1]: emp[0] for emp in employees}
+employee_names = [emp[1] for emp in employees]
+selected_employee_name = st.sidebar.selectbox("Select Your User", employee_names)
+
+if selected_employee_name:
+    selected_employee_id = employee_dict[selected_employee_name]
+    is_manager = db.read_employee_by_id(selected_employee_id)[2]
+    st.sidebar.markdown(f"**Logged in as:** {selected_employee_name}")
+    st.sidebar.markdown(f"**Role:** {'Manager' if is_manager else 'Employee'}")
+
+# --- Tabbed Interface for Functionality ---
+tabs = ["Goals & Tasks", "Progress Tracking", "Feedback", "Reporting", "Business Insights"]
+selected_tab = st.sidebar.radio("Navigation", tabs)
+
+# --------------------------------------------------------------------------------------------------
+#                                 1. GOALS & TASKS
+# --------------------------------------------------------------------------------------------------
+if selected_tab == "Goals & Tasks":
+    st.header("Goal & Task Setting")
+    if is_manager:
+        st.subheader("Set a New Goal for an Employee")
+        with st.form("new_goal_form"):
+            target_employee_name = st.selectbox("Select Employee", [e[1] for e in employees if not e[2]])
+            target_employee_id = employee_dict[target_employee_name]
+            goal_description = st.text_area("Goal Description", "")
+            goal_due_date = st.date_input("Due Date", date.today())
+            submit_goal = st.form_submit_button("Set Goal")
+            if submit_goal:
+                if goal_description:
+                    db.create_goal(target_employee_id, selected_employee_id, goal_description, goal_due_date, 'Draft')
+                    st.success("Goal successfully created!")
+                else:
+                    st.error("Please provide a goal description.")
+    
+    st.subheader("Log a New Task for a Goal")
+    my_goals = db.read_goals(employee_id=selected_employee_id)
+    my_goals_dict = {f"Goal ID {g[0]}: {g[1]}": g[0] for g in my_goals}
+    
+    with st.form("new_task_form"):
+        selected_goal_str = st.selectbox("Select a Goal to add a task to:", list(my_goals_dict.keys()))
+        task_description = st.text_area("Task Description", "")
+        submit_task = st.form_submit_button("Log Task")
+        if submit_task:
+            if task_description and selected_goal_str:
+                goal_id_to_add_task = my_goals_dict[selected_goal_str]
+                db.create_task(goal_id_to_add_task, task_description)
+                st.success("Task successfully logged for manager approval.")
+            else:
+                st.error("Please provide a task description and select a goal.")
+
+# --------------------------------------------------------------------------------------------------
+#                                 2. PROGRESS TRACKING
+# --------------------------------------------------------------------------------------------------
+if selected_tab == "Progress Tracking":
+    st.header("Goal & Task Progress Tracking")
+    
+    # Display goals for the logged-in user
+    if is_manager:
+        all_goals = db.read_goals(manager_id=selected_employee_id)
+        st.subheader("Your Team's Goals")
+    else:
+        all_goals = db.read_goals(employee_id=selected_employee_id)
+        st.subheader("Your Goals")
+        
+    if all_goals:
+        for goal in all_goals:
+            goal_id, description, due_date, status, employee_name = goal
+            st.markdown(f"### Goal for {employee_name}")
+            st.info(f"**Goal:** {description}")
+            st.write(f"**Due Date:** {due_date.strftime('%Y-%m-%d')}")
+            st.write(f"**Status:** {status}")
+            
+            # Only managers can update goal status
+            if is_manager:
+                new_status = st.selectbox(
+                    "Update Goal Status:",
+                    ['Draft', 'In Progress', 'Completed', 'Cancelled'],
+                    index=['Draft', 'In Progress', 'Completed', 'Cancelled'].index(status),
+                    key=f"status_{goal_id}"
+                )
+                if st.button("Update Status", key=f"update_btn_{goal_id}"):
+                    if db.update_goal_status(goal_id, new_status):
+                        st.success("Goal status updated successfully!")
+                        st.experimental_rerun()
+                    else:
+                        st.error("Failed to update goal status.")
+
+            # Display tasks for each goal
+            st.write("---")
+            st.markdown("#### Tasks for this Goal:")
+            tasks = db.read_tasks_for_goal(goal_id)
+            if tasks:
+                for task in tasks:
+                    task_id, task_desc, task_status = task
+                    st.write(f"- {task_desc} (Status: {task_status})")
+            else:
+                st.write("No tasks logged yet for this goal.")
+            
+            st.write("---")
+    else:
+        st.write("No goals found.")
+
+# --------------------------------------------------------------------------------------------------
+#                                 3. FEEDBACK
+# --------------------------------------------------------------------------------------------------
+if selected_tab == "Feedback":
+    st.header("Provide Feedback")
+    if is_manager:
+        st.subheader("Give Written Feedback")
+        team_goals = db.read_goals(manager_id=selected_employee_id)
+        if team_goals:
+            goal_list_for_feedback = [f"Goal ID {g[0]}: {g[1]} for {g[4]}" for g in team_goals]
+            selected_goal_str_fb = st.selectbox("Select a goal to provide feedback on:", goal_list_for_feedback)
+            
+            goal_id_to_give_fb = int(selected_goal_str_fb.split(":")[0].replace("Goal ID ", "").strip())
+            
+            feedback_content = st.text_area("Your Feedback", "")
+            if st.button("Submit Feedback"):
+                if feedback_content:
+                    if db.create_feedback(goal_id_to_give_fb, selected_employee_id, feedback_content):
+                        st.success("Feedback submitted successfully!")
+                    else:
+                        st.error("Failed to submit feedback.")
+                else:
+                    st.error("Feedback cannot be empty.")
+        else:
+            st.write("You have no goals assigned to your team to provide feedback on.")
+    else:
+        st.info("Only managers can provide feedback.")
+
+# --------------------------------------------------------------------------------------------------
+#                                 4. REPORTING
+# --------------------------------------------------------------------------------------------------
+if selected_tab == "Reporting":
+    st.header("Performance History")
+    
+    employee_to_report_id = selected_employee_id
+    if is_manager:
+        employee_list = [e for e in employees if not e[2]]
+        employee_report_name = st.selectbox("Select an employee for performance history:", [e[1] for e in employee_list])
+        employee_to_report_id = employee_dict[employee_report_name]
+    else:
+        st.subheader(f"History for {selected_employee_name}")
+    
+    if employee_to_report_id:
+        history = db.get_employee_performance_history(employee_to_report_id)
+        if history and history['goals']:
+            st.markdown("### Goal History")
+            for goal in history['goals']:
+                st.info(f"**Goal:** {goal[1]}")
+                st.write(f"**Due Date:** {goal[2].strftime('%Y-%m-%d')}")
+                st.write(f"**Status:** {goal[3]}")
+                
+                st.markdown("#### Feedback Received:")
+                goal_feedback = [f for f in history['feedback'] if f['goal_id'] == goal[0]]
+                if goal_feedback and goal_feedback[0]['feedback']:
+                    for fb in goal_feedback[0]['feedback']:
+                        st.write(f"- _{fb[0]}_ (on {fb[1].strftime('%Y-%m-%d')})")
+                else:
+                    st.write("No feedback for this goal.")
+                st.write("---")
+        else:
+            st.write("No performance history found for this employee.")
+
+# --------------------------------------------------------------------------------------------------
+#                                 5. BUSINESS INSIGHTS
+# --------------------------------------------------------------------------------------------------
+if selected_tab == "Business Insights":
+    st.header("Business Insights")
+    st.write("Quick insights and analytics based on the system data.")
+    
+    insights = db.get_business_insights()
+    if insights:
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric(label="Total Goals", value=insights.get('total_goals', 0))
+        with col2:
+            st.metric(label="Completed Goals", value=insights.get('completed_goals', 0))
+        with col3:
+            st.metric(label="Employees with Goals", value=insights.get('employees_with_goals', 0))
+        
+        col4, col5 = st.columns(2)
+        with col4:
+            st.metric(
+                label="Average Days to Due Date",
+                value=f"{insights.get('avg_days_until_due', 0):.2f}" if insights.get('avg_days_until_due') is not None else "N/A"
+            )
+        with col5:
+            st.metric(label="Total Feedback Count", value=insights.get('total_feedback_count', 0))
